@@ -58,42 +58,25 @@ Syllable Zhuyin::convert(const QString &zhuyin) {
     if (body.isEmpty())
         return syllable;
 
-    QString rest = body;
-    if (initials().contains(body.left(1))) {
-        syllable.initial = body.left(1);
-        rest = body.mid(1);
-    }
-    if (!rest.isEmpty() && medials.contains(rest.at(0))) {
-        syllable.medial = rest.left(1);
-        syllable.final = rest.mid(1);
-    } else {
-        syllable.final = rest;
-    }
-
-    if (syllable.initial.isEmpty()) {
-        const QString whole = wholes().value(rest);
-        if (whole.isEmpty())
-            return syllable;
-        syllable.pinyin = whole;
-        syllable.parts = {{rest, whole}};
+    const QString initial = initials().value(body.left(1));
+    const QString rest = initial.isEmpty() ? body : body.mid(1);
+    if (initial.isEmpty()) {
+        syllable.parts = {{rest, wholes().value(rest)}};
     } else if (rest.isEmpty()) {
         // ㄓ on its own is zhi; ㄅ on its own is nothing.
-        if (!buzzing.contains(syllable.initial))
-            return syllable;
-        syllable.pinyin = initials().value(syllable.initial) + "i";
-        syllable.parts = {{syllable.initial, syllable.pinyin}};
+        syllable.parts = {{body, buzzing.contains(body) ? initial + "i" : QString()}};
     } else {
         QString rime = rimes().value(rest);
-        if (rime.isEmpty())
-            return syllable;
         // After j, q, and x the ü is written as a plain u.
-        if (QStringLiteral("ㄐㄑㄒ").contains(syllable.initial))
+        if (QStringLiteral("ㄐㄑㄒ").contains(body.at(0)))
             rime.replace(umlaut, "u");
-        const QString initial = initials().value(syllable.initial);
-        syllable.pinyin = initial + rime;
-        syllable.parts = {{syllable.initial, initial}, {rest, rime}};
+        syllable.parts = {{body.left(1), initial}, {rest, rime}};
     }
+    if (syllable.parts.last().pinyin.isEmpty())
+        return syllable;
 
+    for (const ZhuyinPart &part : syllable.parts)
+        syllable.pinyin += part.pinyin;
     syllable.keys = syllable.pinyin;
     syllable.keys.replace(umlaut, "v");
     syllable.valid = true;
@@ -114,32 +97,33 @@ const QStringList &Zhuyin::lessons() {
     return lessons;
 }
 
-bool Zhuyin::inLesson(const Syllable &s, int lesson) {
-    const QString &symbols = lessons().value(lesson);
-    switch (lesson) {
-    case 0:
+bool Zhuyin::inLesson(const Syllable &syllable, int lesson) {
+    if (lesson == 0)
         return true;
+
+    // The parts are the initial and the rime, either of which may be missing;
+    // a rime is a medial, a final, or both.
+    const QString &first = syllable.parts.first().zhuyin, &last = syllable.parts.last().zhuyin;
+    const bool hasInitial = initials().contains(first);
+    const QString rime = hasInitial && syllable.parts.size() == 1 ? QString() : last;
+    const bool hasMedial = !rime.isEmpty() && medials.contains(rime.at(0));
+    const QString final = rime.mid(hasMedial ? 1 : 0);
+    const QString &symbols = lessons().at(lesson);
+    switch (lesson) {
     case 1:
     case 2:
     case 3:
-        return !s.initial.isEmpty() && symbols.contains(s.initial);
+        return hasInitial && symbols.contains(first);
     case 4:
     case 5:
-        return !s.final.isEmpty() && symbols.contains(s.final);
+        return !final.isEmpty() && symbols.contains(final);
     case 6:
         // No initial, so the medial is spelled y, w, or yu.
-        return s.initial.isEmpty() && !s.medial.isEmpty();
-    case 7: {
+        return !hasInitial && hasMedial;
+    default:
         // Where the pinyin drops or changes a letter the zhuyin has: ü,
         // iu for ㄧㄡ, ui for ㄨㄟ, un for ㄨㄣ, and ong for ㄨㄥ.
-        const QString rime = s.medial + s.final;
-        if (s.medial == QStringLiteral("ㄩ"))
-            return true;
-        if (s.initial.isEmpty())
-            return false;
-        return rime == QStringLiteral("ㄧㄡ") || rime == QStringLiteral("ㄨㄟ") || rime == QStringLiteral("ㄨㄣ")
-               || rime == QStringLiteral("ㄨㄥ");
+        return rime.startsWith(QStringLiteral("ㄩ"))
+               || (hasInitial && QStringList{"ㄧㄡ", "ㄨㄟ", "ㄨㄣ", "ㄨㄥ"}.contains(rime));
     }
-    }
-    return false;
 }

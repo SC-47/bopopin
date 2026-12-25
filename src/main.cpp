@@ -4,7 +4,6 @@
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
-#include <QQuickStyle>
 #include <QUrl>
 
 #include "backend.h"
@@ -22,8 +21,6 @@ int main(int argc, char *argv[]) {
     app.setDesktopFileName("bopopin");
     app.setWindowIcon(QIcon::fromTheme("bopopin", QIcon(":/bopopin.svg")));
 
-    QQuickStyle::setStyle("Material");
-
     // Installed before anything is translated, and every qsTr() binding is
     // re-evaluated when the Omarchy language changes.
     Translator translator;
@@ -34,7 +31,6 @@ int main(int argc, char *argv[]) {
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-    engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.load(QUrl("qrc:/Main.qml"));

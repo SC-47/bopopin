@@ -7,7 +7,6 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
-#include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -46,9 +45,9 @@ QJsonObject readCatalog(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
 }
 
-// The placeholders in a text, sorted: %1 to %99, and the count (%n, %Ln).
+// The placeholders in a text, sorted: %1 to %99.
 QStringList placeholders(const QString &text) {
-    static const QRegularExpression placeholder("%L?(?:[1-9][0-9]?|n)");
+    static const QRegularExpression placeholder("%L?[1-9][0-9]?");
     QStringList found;
     for (auto it = placeholder.globalMatch(text); it.hasNext();)
         found << it.next().captured();
@@ -56,12 +55,12 @@ QStringList placeholders(const QString &text) {
     return found;
 }
 
-// Every text the sources hand to qsTr() or tr(), and whether a call passes it
-// a count. It walks the code a token at a time, so a string never hides a
-// comment or the other way round, C++'s adjacent literals join, and QML's
-// single quotes count. A text that isn't a literal can't be in a catalog.
-QMap<QString, bool> translatables(const QString &folder, QStringList *problems) {
-    QMap<QString, bool> found;
+// Every text the sources hand to qsTr() or tr(). It walks the code a token at
+// a time, so a string never hides a comment or the other way round, C++'s
+// adjacent literals join, and QML's single quotes count. A text that isn't a
+// literal can't be in a catalog, and one that counts (%n) has no plural forms.
+QSet<QString> translatables(const QString &folder, QStringList *problems) {
+    QSet<QString> found;
     for (const QFileInfo &info : QDir(folder).entryInfoList({"*.qml", "*.js", "*.cpp", "*.h"}, QDir::Files)) {
         QFile file(info.filePath());
         if (!file.open(QIODevice::ReadOnly))
@@ -125,24 +124,9 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
                     literal(&text);
                     skipSpace();
                 } while (i < code.size() && code[i] == '"');
-                // The arguments after the text, to the call's closing parenthesis.
-                int depth = 0, commas = 0;
-                while (i < code.size()) {
-                    const QChar d = code[i];
-                    if (d == '"' || d == '\'') {
-                        QString skipped;
-                        literal(&skipped);
-                        continue;
-                    }
-                    if (d == '(' || d == '[' || d == '{')
-                        ++depth;
-                    else if ((d == ')' || d == ']' || d == '}') && depth-- == 0)
-                        break;
-                    else if (d == ',' && depth == 0)
-                        ++commas;
-                    ++i;
-                }
-                found[text] = found.value(text) || commas >= 2;
+                if (text.contains("%n"))
+                    *problems << info.fileName() + ": counted strings aren't supported: " + text;
+                found << text;
             } else {
                 ++i;
             }
@@ -168,8 +152,6 @@ class BopopinTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
-
     void zhuyinBecomesPinyin_data() {
         QTest::addColumn<QString>("zhuyin");
         QTest::addColumn<QString>("pinyin");
@@ -503,39 +485,16 @@ private slots:
         QTRY_COMPARE(translator.translate("Main", "Save"), QString("Gem"));
     }
 
-    void translatorPicksPluralForms() {
-        QTemporaryDir dir;
-        QVERIFY(write(dir.path() + "/language", "ru\n"));
-        QVERIFY(write(dir.path() + "/en.json", R"({"%n clips": {"one": "%n clip", "other": "%n clips"},
-                                                   "%n files": {"one": "%n file", "other": "%n files"}})"));
-        QVERIFY(write(dir.path() + "/ru.json", R"({"%n clips": {"one": "%n клип", "few": "%n клипа", "many": "%n клипов", "other": "%n клипа"}})"));
-
-        Translator translator(dir.path() + "/language", dir.path());
-        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 21), QString("%n клип"));
-        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 22), QString("%n клипа"));
-        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 25), QString("%n клипов"));
-        // An untranslated counted string falls back to English, with English rules.
-        QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
-    }
-
     void englishCatalogListsEveryString() {
         // en.json is what translators work from: every text the sources
-        // translate is in it, as itself or, when counted, as its English
-        // plural forms, and nothing else is.
+        // translate is in it, as itself, and nothing else is.
         const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
         QStringList problems;
-        const QMap<QString, bool> used = translatables(sources, &problems);
+        const QSet<QString> used = translatables(sources, &problems);
         const QJsonObject english = readCatalog(sources + "/i18n/en.json");
-        for (auto it = used.begin(); it != used.end(); ++it) {
-            const QJsonValue value = english.value(it.key());
-            if (value.isUndefined())
-                problems << "missing from en.json: " + it.key();
-            else if (it.value() && (value.toObject().keys() != QStringList{"one", "other"}
-                                    || value.toObject().value("other").toString() != it.key()))
-                problems << "counted, so needs its one and other forms: " + it.key();
-            else if (!it.value() && value.toString() != it.key())
-                problems << "should be itself: " + it.key();
-        }
+        for (const QString &text : used)
+            if (english.value(text).toString() != text)
+                problems << "should be in en.json as itself: " + text;
         for (const QString &key : english.keys())
             if (!used.contains(key))
                 problems << "in en.json but no source translates it: " + key;
@@ -544,8 +503,7 @@ private slots:
 
     void catalogsMatchTheEnglishOne() {
         // A catalog may lack a string (it shows in English meanwhile), but what
-        // it has translates something in en.json, with the same placeholders,
-        // and a counted string has every form its language uses.
+        // it has translates something in en.json, with the same placeholders.
         const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
         const QJsonObject english = readCatalog(folder + "/en.json");
         QStringList problems;
@@ -554,36 +512,14 @@ private slots:
             const QJsonObject catalog = readCatalog(file.filePath());
             if (catalog.isEmpty())
                 problems << code + ": not a JSON object, or empty";
-            // Some languages reach a form only at a million ("many" in French).
-            QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
-            for (long long n = 0; n <= 1000; ++n)
-                categories << Translator::pluralCategory(code, n);
             for (auto it = catalog.begin(); it != catalog.end(); ++it) {
                 const QString where = code + ": " + it.key() + ": ";
-                const QJsonValue source = english.value(it.key());
-                if (source.isUndefined()) {
+                if (!english.contains(it.key()))
                     problems << where + "not in en.json";
-                } else if (source.isString()) {
-                    if (!it.value().isString() || it.value().toString().isEmpty())
-                        problems << where + "needs a translation";
-                    else if (placeholders(it.value().toString()) != placeholders(it.key()))
-                        problems << where + "has other placeholders than the English";
-                } else {
-                    const QJsonObject forms = it.value().toObject();
-                    const QStringList wanted = placeholders(source.toObject().value("other").toString());
-                    for (const QString &category : categories)
-                        if (forms.value(category).toString().isEmpty())
-                            problems << where + "needs its " + category + " form";
-                    // A form other than "other" may say its number in words.
-                    for (auto form = forms.begin(); form != forms.end(); ++form) {
-                        const QStringList has = placeholders(form.value().toString());
-                        QStringList needed = wanted;
-                        if (form.key() != "other")
-                            needed.removeIf([&](const QString &p) { return p.endsWith('n') && !has.contains(p); });
-                        if (has != needed)
-                            problems << where + form.key() + " has other placeholders than the English";
-                    }
-                }
+                else if (it.value().toString().isEmpty())
+                    problems << where + "needs a translation";
+                else if (placeholders(it.value().toString()) != placeholders(it.key()))
+                    problems << where + "has other placeholders than the English";
             }
         }
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
@@ -603,7 +539,6 @@ private slots:
             for (const auto &error : errors)
                 warnings << error.toString();
         });
-        engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.load(QUrl("qrc:/Main.qml"));
@@ -628,6 +563,9 @@ private slots:
         QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(rest->property("text").toString(), backend.syllables().first().toMap().value("pinyin").toString());
         QCOMPARE(breakdown->property("opacity").toDouble(), 1.0);
+        const QStringList sounds = backend.syllables().first().toMap().value("sounds").toStringList();
+        QVERIFY(!sounds.isEmpty());
+        QVERIFY(breakdown->property("text").toString().startsWith(sounds.join("      ")));
         QTest::keyClick(window, keys.at(0).toLatin1());
         QCOMPARE(backend.typed(), keys.size() > 1 ? 1 : 0);
         for (const QChar key : keys.mid(1))

@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
@@ -227,7 +226,7 @@ ApplicationWindow {
                         text: {
                             if (syllable === undefined)
                                 return " "
-                            let pieces = syllable.parts.map(part => part.zhuyin + " → " + part.pinyin)
+                            const pieces = [...syllable.sounds]
                             if (syllable.keys.indexOf("v") >= 0)
                                 pieces.push(qsTr("(type v for ü)"))
                             return pieces.join("      ")
@@ -288,7 +287,7 @@ ApplicationWindow {
     Popup {
         id: help
         objectName: "help"
-        anchors.centerIn: Overlay.overlay
+        anchors.centerIn: parent
         modal: true
         focus: true
         padding: 24

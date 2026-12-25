@@ -9,6 +9,8 @@
 #include <QStandardPaths>
 #include <QVariantMap>
 #include <algorithm>
+#include <random>
+#include <vector>
 
 namespace {
 
@@ -42,7 +44,7 @@ Backend::Backend(const QString &wordsPath, const QString &settingsPath, quint32 
         if (it.value().toDouble() >= forgottenBelow)
             m_weak.insert(it.key(), qMin(it.value().toDouble(), weakestItGets));
     rebuildPool();
-    advance(false);
+    advance();
 }
 
 QList<Backend::Word> Backend::loadWords(const QString &path, QStringList *problems) {
@@ -59,15 +61,13 @@ QList<Backend::Word> Backend::loadWords(const QString &path, QStringList *proble
             continue;
         Word word;
         word.text = line.section('\t', 0, 0);
-        // A character outside the basic plane is two QChars, so count by code point.
-        for (const char32_t point : word.text.toUcs4())
-            word.characters << QString::fromUcs4(&point, 1);
         bool valid = true;
         for (const QString &zhuyin : line.section('\t', 1).split(' ', Qt::SkipEmptyParts)) {
             word.syllables << Zhuyin::convert(zhuyin);
             valid = valid && word.syllables.last().valid;
         }
-        if (valid && !word.syllables.isEmpty() && word.syllables.size() == word.characters.size())
+        // A character outside the basic plane is two QChars, so count by code point.
+        if (valid && !word.syllables.isEmpty() && word.syllables.size() == word.text.toUcs4().size())
             words << word;
         else if (problems)
             *problems << "not a word and its zhuyin: " + line;
@@ -83,7 +83,7 @@ void Backend::setLesson(int lesson) {
     save();
     emit lessonChanged();
     rebuildPool();
-    advance(false);
+    advance();
 }
 
 void Backend::setHints(bool hints) {
@@ -121,9 +121,11 @@ QStringList Backend::weakest() const {
     return sounds.mid(0, 3);
 }
 
-// Counts the sound the typing has reached as missed; asking for the hint
-// counts every sound still to come in the syllable.
+// Marks the syllable in turn as missed, and the sound the typing has reached;
+// asking for the hint counts every sound still to come in the syllable.
 void Backend::miss(bool andTheRest) {
+    m_misses[m_position] = true;
+    m_streak = 0;
     const QList<ZhuyinPart> &parts = m_words.at(m_current).syllables.at(m_position).parts;
     int reached = 0;
     for (int end = 0; reached < parts.size() - 1; ++reached) {
@@ -139,8 +141,9 @@ void Backend::miss(bool andTheRest) {
         weak = qMin(weak + 1, weakestItGets);
         m_weakDirty = true;
     }
-    if (m_weakDirty)
-        emit weakChanged();
+    emit weakChanged();
+    emit progressChanged();
+    emit statsChanged();
 }
 
 // A finished syllable: each sound typed without a miss gets a little stronger.
@@ -191,35 +194,25 @@ void Backend::rebuildPool() {
             }
 }
 
-// The next word: one that was missed a few words ago if it is due, and
-// otherwise any other from the lesson, the likelier the weaker its sounds,
-// never the same one twice in a row unless the lesson has only one.
-void Backend::advance(bool again) {
-    if (again && m_current >= 0)
-        m_retries.append({m_current, retryAfter + 1});
-    for (Retry &retry : m_retries)
-        --retry.due;
+// Any word from the lesson, the likelier the weaker its sounds, but never the
+// one just shown unless the lesson has no other; -1 when it has none at all.
+int Backend::pick() {
+    if (m_pool.isEmpty())
+        return -1;
+    std::vector<double> weights;
+    weights.reserve(m_pool.size());
+    for (const int word : m_pool)
+        weights.push_back(word == m_current && m_pool.size() > 1 ? 0 : weight(word));
+    return m_pool.at(std::discrete_distribution<int>(weights.begin(), weights.end())(m_random));
+}
 
-    int next = -1;
-    if (!m_retries.isEmpty() && m_retries.first().due <= 0) {
-        next = m_retries.takeFirst().word;
-    } else if (!m_pool.isEmpty()) {
-        const bool others = m_pool.size() > 1;
-        double total = 0;
-        for (const int word : m_pool)
-            if (!others || word != m_current)
-                total += weight(word);
-        double at = m_random.generateDouble() * total;
-        for (const int word : m_pool) {
-            if (others && word == m_current)
-                continue;
-            next = word;
-            at -= weight(word);
-            if (at < 0)
-                break;
-        }
-    }
-    m_current = next;
+// The next word: one that was missed a few words ago if it is due, and
+// otherwise a fresh pick.
+void Backend::advance() {
+    const bool due = !m_retries.isEmpty() && m_retries.first().after <= 0;
+    for (Retry &retry : m_retries)
+        --retry.after;
+    m_current = due ? m_retries.takeFirst().word : pick();
     m_penalized.clear();
     if (m_weakDirty) {
         m_weakDirty = false;
@@ -231,23 +224,24 @@ void Backend::advance(bool again) {
     m_revealed.clear();
     if (m_current >= 0) {
         const Word &word = m_words.at(m_current);
+        const QList<uint> characters = word.text.toUcs4();
         for (int i = 0; i < word.syllables.size(); ++i) {
             const Syllable &syllable = word.syllables.at(i);
-            QVariantList parts;
+            const char32_t character = characters.at(i);
+            QStringList sounds;
             for (const ZhuyinPart &part : syllable.parts)
-                parts << QVariantMap{{"zhuyin", part.zhuyin}, {"pinyin", part.pinyin}};
-            m_syllables << QVariantMap{{"character", word.characters.at(i)},
+                sounds << sound(part);
+            m_syllables << QVariantMap{{"character", QString::fromUcs4(&character, 1)},
                                        {"zhuyin", syllable.zhuyin},
                                        {"pinyin", syllable.pinyin},
                                        {"keys", syllable.keys},
-                                       {"parts", parts}};
+                                       {"sounds", sounds}};
             m_misses << false;
             m_revealed << false;
         }
     }
     m_position = 0;
     m_typed = 0;
-    m_wordMissed = false;
     emit wordChanged();
     emit progressChanged();
 }
@@ -265,12 +259,7 @@ bool Backend::type(const QString &text) {
         const Syllable &syllable = m_words.at(m_current).syllables.at(m_position);
         if (syllable.keys.at(m_typed) != letter) {
             allRight = false;
-            m_misses[m_position] = true;
-            m_wordMissed = true;
-            m_streak = 0;
-            miss(false);
-            emit progressChanged();
-            emit statsChanged();
+            miss();
             emit wrongKey();
             continue;
         }
@@ -286,10 +275,13 @@ bool Backend::type(const QString &text) {
             ++m_streak;
         }
         m_typed = 0;
-        if (++m_position < m_words.at(m_current).syllables.size())
+        if (++m_position < m_words.at(m_current).syllables.size()) {
             emit progressChanged();
-        else
-            advance(m_wordMissed);
+        } else {
+            if (m_misses.contains(true))
+                m_retries.append({m_current, retryAfter});
+            advance();
+        }
         emit statsChanged();
     }
     return allRight;
@@ -299,17 +291,14 @@ void Backend::reveal() {
     if (m_current < 0 || m_revealed.at(m_position).toBool())
         return;
     m_revealed[m_position] = true;
-    m_misses[m_position] = true;
-    m_wordMissed = true;
-    m_streak = 0;
     miss(true);
-    emit progressChanged();
-    emit statsChanged();
 }
 
 void Backend::skip() {
-    if (m_current >= 0)
-        advance(true);
+    if (m_current < 0)
+        return;
+    m_retries.append({m_current, retryAfter});
+    advance();
 }
 
 void Backend::resetStats() {
