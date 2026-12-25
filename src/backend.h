@@ -34,7 +34,6 @@ class Backend : public QObject {
 public:
     struct Word {
         QString text;
-        QStringList characters;
         QList<Syllable> syllables;
     };
 
@@ -88,14 +87,15 @@ signals:
 private:
     struct Retry {
         int word;
-        int due;
+        int after; // this many other words
     };
 
     void rebuildPool();
-    void advance(bool again);
+    void advance();
+    int pick();
     void save() const;
     static QString sound(const ZhuyinPart &part);
-    void miss(bool andTheRest);
+    void miss(bool andTheRest = false);
     void settle();
     double weight(int word) const;
 
@@ -112,7 +112,6 @@ private:
     int m_typed = 0;
     QVariantList m_misses;
     QVariantList m_revealed;
-    bool m_wordMissed = false;
     int m_done = 0;
     int m_correct = 0;
     int m_streak = 0;

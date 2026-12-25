@@ -563,6 +563,9 @@ private slots:
         QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(rest->property("text").toString(), backend.syllables().first().toMap().value("pinyin").toString());
         QCOMPARE(breakdown->property("opacity").toDouble(), 1.0);
+        const QStringList sounds = backend.syllables().first().toMap().value("sounds").toStringList();
+        QVERIFY(!sounds.isEmpty());
+        QVERIFY(breakdown->property("text").toString().startsWith(sounds.join("      ")));
         QTest::keyClick(window, keys.at(0).toLatin1());
         QCOMPARE(backend.typed(), keys.size() > 1 ? 1 : 0);
         for (const QChar key : keys.mid(1))
