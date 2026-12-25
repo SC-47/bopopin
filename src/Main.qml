@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
@@ -288,7 +287,7 @@ ApplicationWindow {
     Popup {
         id: help
         objectName: "help"
-        anchors.centerIn: Overlay.overlay
+        anchors.centerIn: parent
         modal: true
         focus: true
         padding: 24

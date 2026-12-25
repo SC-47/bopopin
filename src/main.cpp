@@ -4,7 +4,6 @@
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
-#include <QQuickStyle>
 #include <QUrl>
 
 #include "backend.h"
@@ -21,8 +20,6 @@ int main(int argc, char *argv[]) {
     // a run from build/, and needs qt6-svg's icon engine.
     app.setDesktopFileName("bopopin");
     app.setWindowIcon(QIcon::fromTheme("bopopin", QIcon(":/bopopin.svg")));
-
-    QQuickStyle::setStyle("Material");
 
     // Installed before anything is translated, and every qsTr() binding is
     // re-evaluated when the Omarchy language changes.

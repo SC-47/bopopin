@@ -7,7 +7,6 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
-#include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -168,8 +167,6 @@ class BopopinTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
-
     void zhuyinBecomesPinyin_data() {
         QTest::addColumn<QString>("zhuyin");
         QTest::addColumn<QString>("pinyin");
