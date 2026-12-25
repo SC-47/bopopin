@@ -17,9 +17,7 @@ struct Syllable {
     QString zhuyin;
     QString pinyin;
     QString keys;
-    QString initial;
-    QString medial;
-    QString final;
+    // The initial if there is one, then the rime if there is one.
     QList<ZhuyinPart> parts;
 };
 
